@@ -1,0 +1,63 @@
+<?php
+declare(strict_types=1);
+
+namespace PoochAuth0;
+
+use InvalidArgumentException;
+
+/**
+ * Reads $config['auth0'] and fills in defaults.
+ *
+ *   $config['auth0'] = array(
+ *       'domain'        => 'example.us.auth0.com',  // or your Auth0 custom domain; never change it after launch
+ *       'client_id'     => '...',
+ *       'client_secret' => '...',
+ *       'connections'   => array('google-oauth2', 'Username-Password-Authentication'),
+ *   );
+ */
+final class Settings
+{
+    private const DEFAULTS = [
+        'domain' => '',
+        'client_id' => '',
+        'client_secret' => '',
+        // Auth0 connection names offered as sign-in buttons, in order.
+        'connections' => ['google-oauth2', 'Username-Password-Authentication'],
+        // Sign in as a local test identity without Auth0. Only honoured when $config['env'] is 'dev'.
+        'dev_login' => false,
+        // Where identities are stored, and the column that points at your users table.
+        'identities_table' => 'auth0_identities',
+        'user_column' => 'user_id',
+        // $_SESSION key that holds the signed-in user's id.
+        'session_key' => 'user_id',
+        // Paths in your app.
+        'callback_path' => '/auth/callback',
+        'login_path' => '/login',
+        'after_sign_in' => '/',
+        'after_sign_out' => '/',
+        'account_path' => '/account',
+        // Where Auth0's signing keys are cached between requests.
+        'cache_dir' => null,
+    ];
+
+    /** @return array<string,mixed> */
+    public static function fromConfig(array $config): array
+    {
+        $settings = array_merge(self::DEFAULTS, is_array($config['auth0'] ?? null) ? $config['auth0'] : []);
+        $settings['domain'] = trim((string) $settings['domain']);
+        $settings['connections'] = array_values(array_filter(array_map('trim', (array) $settings['connections']), 'strlen'));
+        $settings['dev_login'] = (bool) $settings['dev_login'] && ($config['env'] ?? 'prod') === 'dev';
+        $settings['configured'] = $settings['domain'] !== '' && $settings['client_id'] !== '' && $settings['client_secret'] !== '';
+        $settings['cache_dir'] = (string) ($settings['cache_dir'] ?? sys_get_temp_dir());
+        $settings['address'] = rtrim((string) ($config['address'] ?? ''), '/');
+        foreach (['identities_table', 'user_column'] as $name) {
+            if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]{0,63}$/', (string) $settings[$name])) {
+                throw new InvalidArgumentException("auth0 {$name} must be a plain table or column name.");
+            }
+        }
+        foreach (['callback_path', 'login_path', 'after_sign_in', 'after_sign_out', 'account_path'] as $name) {
+            $settings[$name] = ReturnPath::safe((string) $settings[$name], '/');
+        }
+        return $settings;
+    }
+}

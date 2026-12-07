@@ -1,0 +1,36 @@
+{
+	"name": "kevinkaske/pooch_auth0",
+	"description": "Auth0 hosted sign-in for Pooch apps: OpenID Connect with PKCE, verified ID tokens, identities keyed on issuer + subject, and account linking.",
+	"license": "MIT",
+	"authors": [
+		{
+			"name": "Kevin Kaske"
+		}
+	],
+	"minimum-stability": "dev",
+	"prefer-stable": true,
+	"require": {
+		"php": ">=8.3",
+		"ext-curl": "*",
+		"ext-json": "*",
+		"ext-openssl": "*",
+		"firebase/php-jwt": "^7.2",
+		"kevinkaske/pooch": "^1.4.1"
+	},
+	"require-dev": {
+		"phpunit/phpunit": "^13.4"
+	},
+	"autoload": {
+		"psr-4": {
+			"PoochAuth0\\": "src/"
+		}
+	},
+	"autoload-dev": {
+		"psr-4": {
+			"PoochAuth0\\Tests\\": "tests/"
+		}
+	},
+	"scripts": {
+		"test": "phpunit"
+	}
+}

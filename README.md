@@ -1,0 +1,176 @@
+# pooch_auth0
+
+Auth0 sign-in for [Pooch](https://github.com/kevinkaske/pooch) apps. Auth0 hosts the sign-in pages, Google and other social logins, passwords, resets and email verification. Your app gets a verified identity and a user id in the session.
+
+- OpenID Connect Authorization Code flow with PKCE, `state` and `nonce`
+- ID tokens verified against Auth0's published RS256 keys (cached, refetched on rotation), plus issuer, audience, nonce and subject checks
+- Accounts keyed on **issuer + subject**, never email. A matching email never signs anyone in to someone else's account.
+- Linking another sign-in method to an account requires being signed in *and* authenticating fresh to the new one; an identity that belongs to another account is refused
+- New session id on sign-in, same-site-only return paths, CSRF-checked POST-only link and sign-out
+- A development-only test login
+
+Requires PHP 8.3+, Pooch 1.4.1+ and MySQL.
+
+## Install
+
+Until the package is on Packagist, add the repository to your app's `composer.json`, then require it:
+
+```json
+"repositories": [
+    { "type": "vcs", "url": "https://github.com/kevinkaske/pooch_auth0" }
+]
+```
+
+```shell
+composer require kevinkaske/pooch_auth0
+```
+
+## Set up
+
+### 1. Auth0
+
+Create a **Regular Web Application** in Auth0.
+
+- **Allowed Callback URLs:** `https://<your app>/auth/callback`
+- **Allowed Logout URLs:** `https://<your app>/`
+- Signing algorithm: **RS256** (the default)
+- Enable the connections you want (for example `google-oauth2` and `Username-Password-Authentication`) for the application.
+
+**Pick the final domain before launch.** Identities are stored with the issuer, `https://<domain>/`. If you change `domain` later (including switching to an Auth0 custom domain), every existing user signs in as a new account.
+
+### 2. Config
+
+In `config/config.php`:
+
+```php
+$config['auth0'] = array(
+	'domain' => getenv('AUTH0_DOMAIN'),          // host only: example.us.auth0.com
+	'client_id' => getenv('AUTH0_CLIENT_ID'),
+	'client_secret' => getenv('AUTH0_CLIENT_SECRET'),
+	'connections' => array('google-oauth2', 'Username-Password-Authentication'), // buttons, in order
+);
+```
+
+Keep the client secret out of version control.
+
+All settings, with their defaults:
+
+| Key | Default | |
+| --- | --- | --- |
+| `domain`, `client_id`, `client_secret` | `''` | From the Auth0 application. Sign-in is off until all three are set. |
+| `connections` | `google-oauth2`, `Username-Password-Authentication` | Auth0 connection names offered on the sign-in page. `/auth/start` ignores any other. |
+| `dev_login` | `false` | Sign in as a local test identity without Auth0. Only works when `$config['env']` is `'dev'`. |
+| `identities_table` | `auth0_identities` | Table the library stores identities in. |
+| `user_column` | `user_id` | Column in that table that holds your user's id. |
+| `session_key` | `user_id` | `$_SESSION` key that holds the signed-in user's id. |
+| `callback_path` | `/auth/callback` | Must match the Allowed Callback URL. |
+| `login_path` | `/login` | Where sign-in errors send the visitor. Route it to `auth/login`. |
+| `after_sign_in` | `/` | Where to go after sign-in when no return path was remembered. |
+| `after_sign_out` | `/` | Where to go after sign-out. Must be an Allowed Logout URL. |
+| `account_path` | `/account` | Where linking a sign-in method starts and ends. |
+| `cache_dir` | system temp folder | Where Auth0's signing keys are cached. |
+
+### 3. Table
+
+Copy `setup/20260101000000_create_auth0_identities.php` into your migrations folder, give it a current timestamp, and run `vendor/bin/phinx migrate`. It expects a `users` table with an `id` column; edit it if yours differs.
+
+### 4. Controller
+
+Create `controllers/auth_controller.php` (a copy is in `setup/`):
+
+```php
+<?php
+class AuthController extends ApplicationController{
+	use PoochAuth0\Auth0Actions;
+
+	public $post_only_actions = array('link', 'logout', 'dev');
+
+	// The first time an identity signs in: create a user and return its id.
+	protected function auth0CreateUser(array $claims): int {
+		return (int) $this->db->insert('users', array(
+			'name' => isset($claims['name']) ? $claims['name'] : null,
+			'email' => isset($claims['email']) ? $claims['email'] : null, // contact only
+			'created_at' => gmdate('Y-m-d H:i:s'),
+		));
+	}
+}
+```
+
+`auth0CreateUser()` runs in the same transaction that records the identity. **Never look up an existing user by email in it:** an identity provider's email is not proof that it's the same person.
+
+Optional: override `auth0SignedIn(int $userId, array $claims)` to run code after every sign-in (refresh a profile, clear other session state), or `auth0DescribeError()` to change the message shown when Auth0 reports an error.
+
+The controller gets these actions:
+
+| Route | |
+| --- | --- |
+| `GET /auth/login[?return=/path]` | Renders your `views/auth/login.php` with `$view_data['connections']`, `['configured']` and `['dev_login']`. Remembers `return` (same-site paths only). |
+| `GET /auth/start?connection=…[&signup=1]` | Sends the visitor to Auth0. |
+| `GET /auth/callback` | Verifies the result, signs in or links, and redirects. |
+| `POST /auth/link` (`connection`) | Adds another sign-in method to the signed-in user. |
+| `POST /auth/logout` | Ends the session here and at Auth0. |
+| `POST /auth/dev` (`subject`) | Development-only test login (404 otherwise). |
+
+To change an action, declare it in your controller. To call the library's version from yours, alias it as protected so it isn't routable:
+
+```php
+use PoochAuth0\Auth0Actions { login as protected auth0Login; }
+
+function login(){
+	$this->addToApplicationData('title', 'Sign in');
+	$this->auth0Login();
+}
+```
+
+### 5. Routes and views
+
+Give sign-in and sign-out friendly paths in `config/routes.php`:
+
+```php
+$config['routes'] = array(
+	array('/login', 'auth', 'login'),
+	array('/logout', 'auth', 'logout'),
+);
+```
+
+Create `views/auth/login.php` (a starting point is in `setup/views/auth/`). Every form that posts to the auth actions needs `<?php echo csrfField(); ?>`. Sign-out is a form, not a link:
+
+```php
+<form method="post" action="/logout"><?php echo csrfField(); ?><button type="submit">Sign out</button></form>
+```
+
+### 6. Use it
+
+The signed-in user's id is in `$_SESSION[<session_key>]`. Load the user in your `ApplicationController` constructor, and send signed-out visitors to sign in, remembering where they were going:
+
+```php
+if (empty($_SESSION['user_id'])) {
+	PoochAuth0\ReturnPath::remember($_SERVER['REQUEST_URI']);
+	$this->redirect('/login');
+}
+```
+
+On an account page, list the user's sign-in methods and offer the rest:
+
+```php
+$settings = PoochAuth0\Settings::fromConfig($this->config);
+$identities = PoochAuth0\Identities::fromSettings($this->db, $settings)->forUser($userId);
+$linkable = PoochAuth0\Connections::linkable($settings['connections'], $identities);
+```
+
+Each identity row has `provider` (`google`, `email`, `apple`, …; `Connections::providerLabel()` names it), `email`, `email_verified`, `issuer` and `subject`. Link with a form that posts `connection` to `/auth/link`.
+
+The session must be started before Pooch routes the request (Pooch starts one itself when `csrf_protection` is on). Serve the app over HTTPS in production.
+
+## Tests
+
+```shell
+composer install
+vendor/bin/phpunit
+```
+
+The identity tests use MySQL (`DB_HOST`, `DB_PORT`, `DB_USERNAME`, `DB_PASSWORD`, database `DB_TEST_DATABASE`, default `pooch_auth0_test`) and are skipped when no server is reachable.
+
+## License
+
+MIT
