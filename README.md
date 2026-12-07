@@ -141,14 +141,37 @@ Create `views/auth/login.php` (a starting point is in `setup/views/auth/`). Ever
 
 ### 6. Use it
 
-The signed-in user's id is in `$_SESSION[<session_key>]`. Load the user in your `ApplicationController` constructor, and send signed-out visitors to sign in, remembering where they were going:
+Add `PoochAuth0\SignedIn` to your `ApplicationController` and load the user there:
 
 ```php
-if (empty($_SESSION['user_id'])) {
-	PoochAuth0\ReturnPath::remember($_SERVER['REQUEST_URI']);
-	$this->redirect('/login');
+class ApplicationController extends Controller{
+	use PoochAuth0\SignedIn;
+
+	public $user = null;
+
+	function __construct($controller, $action, $id) {
+		parent::__construct($controller, $action, $id);
+		$userId = $this->auth0UserId();
+		if ($userId !== null) {
+			$this->user = $this->db->where('id', $userId)->getOne('users');
+			if (!$this->user) {
+				$this->auth0ForgetUser(); // the user was deleted
+			}
+		}
+	}
 }
 ```
+
+In an action that needs a signed-in user, call `requireSignIn()`. It returns the user's id, or sends the visitor to sign in and brings them back to the page they asked for afterwards:
+
+```php
+function index(){
+	$userId = $this->requireSignIn();
+	// ...
+}
+```
+
+`requireSignIn('/account')` returns them somewhere else instead. `PoochAuth0\ReturnPath::remember($path)` does the remembering on its own if you redirect to sign-in yourself.
 
 On an account page, list the user's sign-in methods and offer the rest:
 

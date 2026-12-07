@@ -25,6 +25,8 @@ use Throwable;
  */
 trait Auth0Actions
 {
+	use SignedIn;
+
 	/**
 	 * Create a user for an identity that has never signed in before and return its id.
 	 * Runs inside the transaction that records the identity. $claims are the verified
@@ -71,10 +73,7 @@ trait Auth0Actions
 	{
 		$settings = $this->auth0Settings();
 		$this->auth0RequirePost();
-		if ($this->auth0UserId() === null) {
-			ReturnPath::remember($settings['account_path']);
-			$this->redirect($settings['login_path']);
-		}
+		$this->requireSignIn($settings['account_path']);
 		$connection = (string) ($_POST['connection'] ?? '');
 		if (!in_array($connection, $settings['connections'], true)) {
 			$this->redirect($settings['account_path']);
@@ -165,19 +164,6 @@ trait Auth0Actions
 			$this->redirect($this->auth0Client()->logoutUrl($settings['address'].$settings['after_sign_out']), true);
 		}
 		$this->redirect($settings['after_sign_out']);
-	}
-
-	/** The signed-in user's id, or null. */
-	protected function auth0UserId(): ?int
-	{
-		$id = $_SESSION[$this->auth0Settings()['session_key']] ?? null;
-		return is_numeric($id) && (int) $id > 0 ? (int) $id : null;
-	}
-
-	/** @return array<string,mixed> */
-	protected function auth0Settings(): array
-	{
-		return Settings::fromConfig((array) $this->config);
 	}
 
 	protected function auth0Client(): Client
