@@ -13,14 +13,6 @@ Requires PHP 8.3+, Pooch 1.4.1+ and MySQL.
 
 ## Install
 
-Until the package is on Packagist, add the repository to your app's `composer.json`, then require it:
-
-```json
-"repositories": [
-    { "type": "vcs", "url": "https://github.com/kevinkaske/pooch_auth0" }
-]
-```
-
 ```shell
 composer require kevinkaske/pooch_auth0
 ```
