@@ -36,6 +36,12 @@ final class Settings
         'after_sign_in' => '/',
         'after_sign_out' => '/',
         'account_path' => '/account',
+        // When a new sign-in's verified email matches a verified sign-in on an existing account,
+        // offer to connect it to that account (the person must sign in with the existing method
+        // to prove it's theirs) instead of creating a second account.
+        'offer_connect' => true,
+        // The page that makes that offer: the connect action (views/auth/connect.php).
+        'connect_path' => '/auth/connect',
         // Where Auth0's signing keys are cached between requests.
         'cache_dir' => null,
     ];
@@ -56,7 +62,8 @@ final class Settings
                 throw new InvalidArgumentException("auth0 {$name} must be a plain table or column name.");
             }
         }
-        foreach (['callback_path', 'login_path', 'after_sign_in', 'after_sign_out', 'account_path'] as $name) {
+        $settings['offer_connect'] = (bool) $settings['offer_connect'];
+        foreach (['callback_path', 'login_path', 'after_sign_in', 'after_sign_out', 'account_path', 'connect_path'] as $name) {
             $settings[$name] = ReturnPath::safe((string) $settings[$name], '/');
         }
         return $settings;

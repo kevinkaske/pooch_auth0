@@ -4,7 +4,7 @@ class AuthController extends ApplicationController{
 	use PoochAuth0\Auth0Actions;
 
 	// Pooch answers anything but POST with 405 before these run.
-	public $post_only_actions = array('link', 'logout', 'dev');
+	public $post_only_actions = array('link', 'confirm', 'separate', 'logout', 'dev');
 
 	protected function auth0CreateUser(array $claims): int {
 		return (int) $this->db->insert('users', array(

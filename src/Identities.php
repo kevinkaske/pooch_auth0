@@ -12,9 +12,10 @@ use Throwable;
 /**
  * Maps verified identities (issuer + subject) to the app's users.
  *
- * Email is contact information only: a matching email never selects or links an account.
- * Linking a second sign-in method requires the person to be signed in to the first and then
- * authenticate fresh to the second, and an identity that belongs to another user is refused.
+ * Email is contact information only: a matching email never signs anyone in or links an
+ * account by itself. Linking a second sign-in method requires the person to authenticate
+ * fresh to both, and an identity that belongs to another user is refused. A matching verified
+ * email can only suggest an account to connect to (usersWithVerifiedEmail()).
  */
 final class Identities
 {
@@ -72,6 +73,29 @@ final class Identities
             }
             $this->attach($userId, $claims, $issuer);
         });
+    }
+
+    /** The user an identity belongs to, or null if it has never signed in. */
+    public function userFor(array $claims, string $issuer): ?int
+    {
+        $row = $this->db->rawQueryOne("SELECT `{$this->userColumn}` AS user_id FROM `{$this->table}` WHERE issuer = ? AND subject = ?", [$issuer, self::subject($claims)]);
+        return is_array($row) && $row !== [] ? (int) $row['user_id'] : null;
+    }
+
+    /**
+     * Users with an identity from $issuer whose email is $email and was verified by the
+     * provider. Only for suggesting which account a new sign-in might belong to: the person
+     * must still prove control of one of that account's sign-ins before anything is linked.
+     *
+     * @return list<int>
+     */
+    public function usersWithVerifiedEmail(string $email, string $issuer): array
+    {
+        if (trim($email) === '') {
+            return [];
+        }
+        $rows = $this->db->rawQuery("SELECT DISTINCT `{$this->userColumn}` AS user_id FROM `{$this->table}` WHERE issuer = ? AND email = ? AND email_verified = 1 ORDER BY user_id", [$issuer, trim($email)]);
+        return is_array($rows) ? array_map(fn (array $r): int => (int) $r['user_id'], $rows) : [];
     }
 
     /** @return list<array<string,mixed>> The user's identities, oldest first. */

@@ -17,8 +17,9 @@ use Throwable;
  *       }
  *   }
  *
- * Routes: /auth/login (show views/auth/login.php), /auth/start, /auth/callback, and the
- * POST-only /auth/link, /auth/logout and /auth/dev. Pooch routes the trait's public methods
+ * Routes: /auth/login (show views/auth/login.php), /auth/start, /auth/callback,
+ * /auth/connect (show views/auth/connect.php), and the POST-only /auth/link, /auth/confirm,
+ * /auth/separate, /auth/logout and /auth/dev. Pooch routes the trait's public methods
  * like any action; every helper here is private or protected so it can't be reached by URL.
  * Override an action by declaring it in your controller (alias the trait's version, e.g.
  * `use Auth0Actions { login as protected auth0Login; }`, to call it from yours).
@@ -94,7 +95,8 @@ trait Auth0Actions
 			$this->redirect($settings['login_path']);
 		}
 		$linking = $pending['mode'] === 'link';
-		$failurePath = $linking ? $settings['account_path'] : $settings['login_path'];
+		$confirming = $pending['mode'] === 'confirm';
+		$failurePath = $linking ? $settings['account_path'] : ($confirming ? $settings['connect_path'] : $settings['login_path']);
 		if (isset($_GET['error'])) {
 			flash('error', $this->auth0DescribeError((string) $_GET['error'], (string) ($_GET['error_description'] ?? '')));
 			$this->redirect($failurePath);
@@ -102,8 +104,8 @@ trait Auth0Actions
 
 		$client = $this->auth0Client();
 		try {
-			// Linking demands a sign-in within the last 10 minutes, not a remembered Auth0 session.
-			$claims = $client->completeAuthorization((string) ($_GET['code'] ?? ''), (string) $pending['verifier'], (string) $pending['nonce'], $linking ? 600 : null);
+			// Linking and confirming demand a sign-in within the last 10 minutes, not a remembered Auth0 session.
+			$claims = $client->completeAuthorization((string) ($_GET['code'] ?? ''), (string) $pending['verifier'], (string) $pending['nonce'], ($linking || $confirming) ? 600 : null);
 		} catch (Throwable $e) {
 			error_log('pooch_auth0: sign-in failed: '.$e->getMessage());
 			flash('error', 'We could not complete sign-in. Please try again.');
@@ -126,7 +128,72 @@ trait Auth0Actions
 			$this->redirect($settings['account_path']);
 		}
 
+		if ($confirming) {
+			$this->auth0FinishConfirm($identities, $claims, $client->issuer());
+		}
+
+		// A sign-in we haven't seen before whose verified email matches an existing account:
+		// offer to connect it instead of quietly creating a second account.
+		if ($settings['offer_connect'] && $identities->userFor($claims, $client->issuer()) === null) {
+			$candidates = ($claims['email_verified'] ?? false) === true && is_string($claims['email'] ?? null)
+				? $identities->usersWithVerifiedEmail($claims['email'], $client->issuer())
+				: [];
+			if ($candidates !== []) {
+				$_SESSION['auth0_connect'] = ['claims' => $claims, 'issuer' => $client->issuer(), 'users' => $candidates, 'expires' => time() + 900];
+				$this->redirect($settings['connect_path']);
+			}
+		}
+
 		$this->auth0CompleteSignIn($identities->signIn($claims, $client->issuer(), fn (array $c): int => $this->auth0CreateUser($c)), $claims);
+	}
+
+	/**
+	 * GET /auth/connect: a new sign-in matches an existing account's verified email. Renders
+	 * your views/auth/connect.php with $view_data['email'], ['provider'] (the new sign-in's,
+	 * e.g. 'email') and ['connections'] (the existing account's sign-in methods to confirm with).
+	 */
+	public function connect()
+	{
+		$settings = $this->auth0Settings();
+		$offer = $this->auth0ConnectOffer();
+		$providers = [];
+		$identities = Identities::fromSettings($this->db, $settings);
+		foreach ($offer['users'] as $userId) {
+			foreach ($identities->forUser((int) $userId) as $identity) {
+				if ($identity['issuer'] === $offer['issuer']) {
+					$providers[] = (string) $identity['provider'];
+				}
+			}
+		}
+		$this->values = array_merge((array) $this->values, [
+			'email' => (string) ($offer['claims']['email'] ?? ''),
+			'provider' => Connections::provider((string) $offer['claims']['sub']),
+			'connections' => array_values(array_filter($settings['connections'], fn (string $c): bool => in_array(Connections::connectionProvider($c), $providers, true))),
+		]);
+	}
+
+	/** POST /auth/confirm (connection=...): sign in with the existing account's method to connect the new sign-in to it. */
+	public function confirm()
+	{
+		$settings = $this->auth0Settings();
+		$this->auth0RequirePost();
+		$this->auth0ConnectOffer();
+		$connection = (string) ($_POST['connection'] ?? '');
+		if (!in_array($connection, $settings['connections'], true)) {
+			$this->redirect($settings['connect_path']);
+		}
+		$this->auth0Begin('confirm', $connection, false);
+	}
+
+	/** POST /auth/separate: decline the offer and create a separate account for the new sign-in. */
+	public function separate()
+	{
+		$settings = $this->auth0Settings();
+		$this->auth0RequirePost();
+		$offer = $this->auth0ConnectOffer();
+		unset($_SESSION['auth0_connect']);
+		$userId = Identities::fromSettings($this->db, $settings)->signIn($offer['claims'], (string) $offer['issuer'], fn (array $c): int => $this->auth0CreateUser($c));
+		$this->auth0CompleteSignIn($userId, $offer['claims']);
 	}
 
 	/** POST /auth/dev (subject=...): sign in as a local test identity. 404 unless dev_login is on and $config['env'] is 'dev'. */
@@ -180,9 +247,47 @@ trait Auth0Actions
 		return 'Sign-in was canceled or could not be completed.';
 	}
 
+	/** The pending connect offer from the session, or back to sign-in when there is none (or it expired). */
+	private function auth0ConnectOffer(): array
+	{
+		$offer = $_SESSION['auth0_connect'] ?? null;
+		if (!is_array($offer) || !isset($offer['claims']['sub'], $offer['issuer'], $offer['users'], $offer['expires']) || $offer['expires'] < time()) {
+			unset($_SESSION['auth0_connect']);
+			flash('error', 'That sign-in expired. Please sign in again.');
+			$this->redirect($this->auth0Settings()['login_path']);
+		}
+		return $offer;
+	}
+
+	/**
+	 * The person just signed in fresh with $claims. If that sign-in belongs to one of the
+	 * accounts the offer suggested, connect the offer's new sign-in to it and sign in.
+	 */
+	private function auth0FinishConfirm(Identities $identities, array $claims, string $issuer): void
+	{
+		$settings = $this->auth0Settings();
+		$offer = $this->auth0ConnectOffer();
+		$userId = $issuer === $offer['issuer'] ? $identities->userFor($claims, $issuer) : null;
+		if ($userId === null || !in_array($userId, array_map('intval', $offer['users']), true)) {
+			flash('error', 'That sign-in isn\'t part of the account with this email. Choose one of the options below.');
+			$this->redirect($settings['connect_path']);
+		}
+		try {
+			$identities->link($userId, $offer['claims'], (string) $offer['issuer']);
+		} catch (AlreadyLinked $e) {
+			unset($_SESSION['auth0_connect']);
+			flash('error', $e->getMessage());
+			$this->redirect($settings['login_path']);
+		}
+		unset($_SESSION['auth0_connect']);
+		$identities->signIn($claims, $issuer, fn (array $c): int => throw new RuntimeException('Identity disappeared during sign-in.'));
+		flash('notice', 'Your '.Connections::providerLabel(Connections::provider((string) $offer['claims']['sub'])).' sign-in is now connected to your account.');
+		$this->auth0CompleteSignIn($userId, $claims);
+	}
+
 	private function auth0Begin(string $mode, string $connection, bool $signup): void
 	{
-		$flow = $this->auth0Client()->beginAuthorization($connection !== '' ? $connection : null, $signup, $mode === 'link');
+		$flow = $this->auth0Client()->beginAuthorization($connection !== '' ? $connection : null, $signup, $mode === 'link' || $mode === 'confirm');
 		$_SESSION['auth0_pending'] = [
 			'state' => $flow['state'],
 			'nonce' => $flow['nonce'],
@@ -203,6 +308,7 @@ trait Auth0Actions
 			throw new RuntimeException('pooch_auth0 needs an active session: start one before routing.');
 		}
 		session_regenerate_id(true);
+		unset($_SESSION['auth0_connect']);
 		$_SESSION[$settings['session_key']] = $userId;
 		$this->auth0SignedIn($userId, $claims);
 		$this->redirect($returnTo);

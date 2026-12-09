@@ -6,6 +6,7 @@ Auth0 sign-in for [Pooch](https://github.com/kevinkaske/pooch) apps. Auth0 hosts
 - ID tokens verified against Auth0's published RS256 keys (cached, refetched on rotation), plus issuer, audience, nonce and subject checks
 - Accounts keyed on **issuer + subject**, never email. A matching email never signs anyone in to someone else's account.
 - Linking another sign-in method to an account requires being signed in *and* authenticating fresh to the new one; an identity that belongs to another account is refused
+- A new sign-in whose verified email matches an existing account is offered a connection instead of a second account, but only after signing in fresh with that account's existing method
 - New session id on sign-in, same-site-only return paths, CSRF-checked POST-only link and sign-out
 - A development-only test login
 
@@ -62,6 +63,8 @@ All settings, with their defaults:
 | `after_sign_in` | `/` | Where to go after sign-in when no return path was remembered. |
 | `after_sign_out` | `/` | Where to go after sign-out. Must be an Allowed Logout URL. |
 | `account_path` | `/account` | Where linking a sign-in method starts and ends. |
+| `offer_connect` | `true` | Offer to connect a new sign-in to an existing account with the same verified email (see [Connecting by email](#connecting-by-email)). |
+| `connect_path` | `/auth/connect` | The page that makes that offer. |
 | `cache_dir` | system temp folder | Where Auth0's signing keys are cached. |
 
 ### 3. Table
@@ -77,7 +80,7 @@ Create `controllers/auth_controller.php` (a copy is in `setup/`):
 class AuthController extends ApplicationController{
 	use PoochAuth0\Auth0Actions;
 
-	public $post_only_actions = array('link', 'logout', 'dev');
+	public $post_only_actions = array('link', 'confirm', 'separate', 'logout', 'dev');
 
 	// The first time an identity signs in: create a user and return its id.
 	protected function auth0CreateUser(array $claims): int {
@@ -102,6 +105,9 @@ The controller gets these actions:
 | `GET /auth/start?connection=…[&signup=1]` | Sends the visitor to Auth0. |
 | `GET /auth/callback` | Verifies the result, signs in or links, and redirects. |
 | `POST /auth/link` (`connection`) | Adds another sign-in method to the signed-in user. |
+| `GET /auth/connect` | Renders your `views/auth/connect.php` when a new sign-in matches an existing account (see below). |
+| `POST /auth/confirm` (`connection`) | Signs in fresh with the existing account's method, then connects the new sign-in to it. |
+| `POST /auth/separate` | Declines and creates a separate account for the new sign-in. |
 | `POST /auth/logout` | Ends the session here and at Auth0. |
 | `POST /auth/dev` (`subject`) | Development-only test login (404 otherwise). |
 
@@ -127,7 +133,7 @@ $config['routes'] = array(
 );
 ```
 
-Create `views/auth/login.php` (a starting point is in `setup/views/auth/`). Every form that posts to the auth actions needs `<?php echo csrfField(); ?>`. Sign-out is a form, not a link:
+Create `views/auth/login.php` and `views/auth/connect.php` (starting points are in `setup/views/auth/`). Every form that posts to the auth actions needs `<?php echo csrfField(); ?>`, and links and forms start with `basePath()` so they work when the app is served from a folder. Sign-out is a form, not a link:
 
 ```php
 <form method="post" action="/logout"><?php echo csrfField(); ?><button type="submit">Sign out</button></form>
@@ -178,6 +184,18 @@ $linkable = PoochAuth0\Connections::linkable($settings['connections'], $identiti
 Each identity row has `provider` (`google`, `email`, `apple`, …; `Connections::providerLabel()` names it), `email`, `email_verified`, `issuer` and `subject`. Link with a form that posts `connection` to `/auth/link`.
 
 The session must be started before Pooch routes the request (Pooch starts one itself when `csrf_protection` is on). Serve the app over HTTPS in production.
+
+## Connecting by email
+
+Auth0 treats Google and email-and-password as separate sign-ins even when the email is the same, so someone who signed up with one and later uses the other would get a second, empty account. When `offer_connect` is on (the default), a sign-in the app has never seen, whose email the provider verified, is checked against the verified emails of existing sign-ins from the same Auth0 domain. If one matches, no account is created yet: the visitor goes to `connect_path`, where your `views/auth/connect.php` gets:
+
+- `$view_data['email']`: the matching address
+- `$view_data['provider']`: the new sign-in's provider (`email`, `google`, …)
+- `$view_data['connections']`: the existing account's sign-in methods, as connection names
+
+Each connection is a form that posts `connection` to `/auth/confirm`. That sends them to Auth0 to sign in **fresh** with the existing method (`prompt=login`, checked `auth_time`). Only if that sign-in belongs to the matched account is the new sign-in connected to it; anything else connects nothing. A form posting to `/auth/separate` creates a separate account instead. The offer lasts 15 minutes.
+
+The email match only decides what to offer. It never signs anyone in or links anything by itself, because an email address on a sign-in isn't proof of who controls the account.
 
 ## Tests
 

@@ -6,7 +6,9 @@ namespace PoochAuth0\Tests;
 use MysqliDb;
 use PHPUnit\Framework\TestCase;
 use PoochAuth0\AlreadyLinked;
+use PoochAuth0\Auth0Actions;
 use PoochAuth0\Identities;
+use RuntimeException;
 use Throwable;
 
 /** Runs against MySQL (database DB_TEST_DATABASE, default pooch_auth0_test). Skipped without a server. */
@@ -94,5 +96,132 @@ final class IdentitiesTest extends TestCase
             self::assertSame('users table is down', $e->getMessage());
         }
         self::assertSame(0, (int) $this->db->rawQueryOne('SELECT COUNT(*) AS n FROM members_identities')['n']);
+    }
+
+    public function testLookupsForConnecting(): void
+    {
+        $issuer = 'https://tenant.example/';
+        $pat = $this->identities->signIn(['sub' => 'google-oauth2|1', 'email' => 'pat@example.test', 'email_verified' => true], $issuer, $this->create());
+        $this->identities->signIn(['sub' => 'auth0|2', 'email' => 'sam@example.test', 'email_verified' => false], $issuer, $this->create());
+        $this->identities->signIn(['sub' => 'google-oauth2|3', 'email' => 'pat@example.test', 'email_verified' => true], 'https://old.example/', $this->create());
+
+        self::assertSame($pat, $this->identities->userFor(['sub' => 'google-oauth2|1'], $issuer));
+        self::assertNull($this->identities->userFor(['sub' => 'google-oauth2|1'], 'https://elsewhere.example/'));
+        self::assertNull($this->identities->userFor(['sub' => 'auth0|new'], $issuer));
+
+        self::assertSame([$pat], $this->identities->usersWithVerifiedEmail('PAT@example.test', $issuer));
+        self::assertSame([], $this->identities->usersWithVerifiedEmail('sam@example.test', $issuer), 'unverified emails never match');
+        self::assertSame([], $this->identities->usersWithVerifiedEmail('', $issuer));
+    }
+
+    /** A controller using the actions, with sign-in, redirects and POST checks recorded instead of performed. */
+    private function controller(): object
+    {
+        $db = $this->db;
+        return new class($db) {
+            use Auth0Actions;
+            public array $config = ['address' => 'https://app.example', 'auth0' => ['identities_table' => 'members_identities', 'user_column' => 'member_id', 'session_key' => 'member_id']];
+            public mixed $values = [];
+            public ?string $redirectedTo = null;
+            public ?int $signedInAs = null;
+            public function __construct(public MysqliDb $db) {}
+            protected function auth0CreateUser(array $claims): int { return (int) $this->db->insert('members', ['name' => $claims['name'] ?? null]); }
+            public function redirect($url, $allowExternal = false): void { $this->redirectedTo = $url; throw new RuntimeException('redirected'); }
+            private function auth0CompleteSignIn(int $userId, array $claims): void { $this->signedInAs = $userId; throw new RuntimeException('signed in'); }
+            private function auth0RequirePost(): void {}
+            public function finishConfirm(array $claims, string $issuer): void { $this->auth0FinishConfirm(Identities::fromSettings($this->db, $this->auth0Settings()), $claims, $issuer); }
+        };
+    }
+
+    private function step(callable $step): void
+    {
+        try {
+            $step();
+            self::fail('expected a redirect or sign-in');
+        } catch (RuntimeException $e) {
+            self::assertContains($e->getMessage(), ['redirected', 'signed in']);
+        }
+    }
+
+    private function offer(array $claims, array $users, string $issuer = 'https://tenant.example/', int $ttl = 900): void
+    {
+        $_SESSION['auth0_connect'] = ['claims' => $claims, 'issuer' => $issuer, 'users' => $users, 'expires' => time() + $ttl];
+    }
+
+    public function testConnectPageOffersTheExistingAccountsMethods(): void
+    {
+        $_SESSION = [];
+        $issuer = 'https://tenant.example/';
+        $pat = $this->identities->signIn(['sub' => 'google-oauth2|1', 'email' => 'pat@example.test', 'email_verified' => true], $issuer, $this->create());
+        $this->offer(['sub' => 'auth0|new', 'email' => 'pat@example.test', 'email_verified' => true], [$pat]);
+
+        $c = $this->controller();
+        $c->connect();
+        self::assertSame('pat@example.test', $c->values['email']);
+        self::assertSame('email', $c->values['provider']);
+        self::assertSame(['google-oauth2'], $c->values['connections']);
+    }
+
+    public function testConfirmingWithTheExistingMethodConnectsAndSignsIn(): void
+    {
+        $_SESSION = [];
+        $issuer = 'https://tenant.example/';
+        $pat = $this->identities->signIn(['sub' => 'google-oauth2|1', 'email' => 'pat@example.test', 'email_verified' => true], $issuer, $this->create());
+        $this->offer(['sub' => 'auth0|new', 'email' => 'pat@example.test', 'email_verified' => true], [$pat]);
+        $created = $this->created;
+
+        $c = $this->controller();
+        $this->step(fn () => $c->finishConfirm(['sub' => 'google-oauth2|1', 'email' => 'pat@example.test', 'email_verified' => true], $issuer));
+        self::assertSame($pat, $c->signedInAs);
+        self::assertSame($pat, $this->identities->userFor(['sub' => 'auth0|new'], $issuer));
+        self::assertSame($created, $this->created, 'no new account');
+        self::assertArrayNotHasKey('auth0_connect', $_SESSION);
+    }
+
+    public function testConfirmingWithSomeoneElsesSignInConnectsNothing(): void
+    {
+        $_SESSION = [];
+        $issuer = 'https://tenant.example/';
+        $pat = $this->identities->signIn(['sub' => 'google-oauth2|1', 'email' => 'pat@example.test', 'email_verified' => true], $issuer, $this->create());
+        $this->identities->signIn(['sub' => 'google-oauth2|2', 'email' => 'mallory@example.test', 'email_verified' => true], $issuer, $this->create());
+        $this->offer(['sub' => 'auth0|new', 'email' => 'pat@example.test', 'email_verified' => true], [$pat]);
+
+        foreach ([['google-oauth2|2', $issuer], ['google-oauth2|never-seen', $issuer], ['google-oauth2|1', 'https://other.example/']] as [$sub, $iss]) {
+            $c = $this->controller();
+            $this->step(fn () => $c->finishConfirm(['sub' => $sub], $iss));
+            self::assertNull($c->signedInAs, $sub);
+            self::assertSame('/auth/connect', $c->redirectedTo);
+            self::assertNull($this->identities->userFor(['sub' => 'auth0|new'], $issuer));
+        }
+        self::assertArrayHasKey('auth0_connect', $_SESSION, 'they can still choose another option');
+    }
+
+    public function testExpiredOfferGoesBackToSignIn(): void
+    {
+        $_SESSION = [];
+        $issuer = 'https://tenant.example/';
+        $pat = $this->identities->signIn(['sub' => 'google-oauth2|1'], $issuer, $this->create());
+        $this->offer(['sub' => 'auth0|new'], [$pat], $issuer, -1);
+
+        $c = $this->controller();
+        $this->step(fn () => $c->finishConfirm(['sub' => 'google-oauth2|1'], $issuer));
+        self::assertNull($c->signedInAs);
+        self::assertSame('/login', $c->redirectedTo);
+        self::assertNull($this->identities->userFor(['sub' => 'auth0|new'], $issuer));
+    }
+
+    public function testSeparateCreatesANewAccount(): void
+    {
+        $_SESSION = [];
+        $issuer = 'https://tenant.example/';
+        $pat = $this->identities->signIn(['sub' => 'google-oauth2|1'], $issuer, $this->create());
+        $this->offer(['sub' => 'auth0|new', 'name' => 'Pat'], [$pat]);
+
+        $c = $this->controller();
+        $this->step(fn () => $c->separate());
+        self::assertNotNull($c->signedInAs);
+        self::assertNotSame($pat, $c->signedInAs);
+        self::assertSame($c->signedInAs, $this->identities->userFor(['sub' => 'auth0|new'], $issuer));
+        self::assertArrayNotHasKey('auth0_connect', $_SESSION);
     }
 }
