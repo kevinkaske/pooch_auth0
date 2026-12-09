@@ -9,7 +9,7 @@ Auth0 sign-in for [Pooch](https://github.com/kevinkaske/pooch) apps. Auth0 hosts
 - New session id on sign-in, same-site-only return paths, CSRF-checked POST-only link and sign-out
 - A development-only test login
 
-Requires PHP 8.3+, Pooch 1.4.1+ and MySQL.
+Requires PHP 8.3+, Pooch 1.6+ and MySQL.
 
 ## Install
 
@@ -25,6 +25,8 @@ Create a **Regular Web Application** in Auth0.
 
 - **Allowed Callback URLs:** `https://<your app>/auth/callback`
 - **Allowed Logout URLs:** `https://<your app>/`
+
+`<your app>` includes the folder when the app is served from one (Pooch's `controller_indent`): `https://example.com/portal/auth/callback`. The library builds both URLs from `$config['address']` plus that folder, the same way Pooch's `getAddress()` does. All of the library's paths (`callback_path`, `login_path`, `after_sign_in`, return paths and so on) leave the folder out.
 - Signing algorithm: **RS256** (the default)
 - Enable the connections you want (for example `google-oauth2` and `Username-Password-Authentication`) for the application.
 

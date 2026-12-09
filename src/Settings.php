@@ -49,7 +49,8 @@ final class Settings
         $settings['dev_login'] = (bool) $settings['dev_login'] && ($config['env'] ?? 'prod') === 'dev';
         $settings['configured'] = $settings['domain'] !== '' && $settings['client_id'] !== '' && $settings['client_secret'] !== '';
         $settings['cache_dir'] = (string) ($settings['cache_dir'] ?? sys_get_temp_dir());
-        $settings['address'] = rtrim((string) ($config['address'] ?? ''), '/');
+        // The app's own URL, folder included (Pooch's address + controller_indent), like getAddress().
+        $settings['address'] = rtrim((string) ($config['address'] ?? ''), '/').self::folder($config);
         foreach (['identities_table', 'user_column'] as $name) {
             if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]{0,63}$/', (string) $settings[$name])) {
                 throw new InvalidArgumentException("auth0 {$name} must be a plain table or column name.");
@@ -59,5 +60,20 @@ final class Settings
             $settings[$name] = ReturnPath::safe((string) $settings[$name], '/');
         }
         return $settings;
+    }
+
+    /** '/portal' when the app is served from a folder (Pooch's controller_indent), else ''. Same rules as Pooch's getControllerIndentDirectoryPath(). */
+    private static function folder(array $config): string
+    {
+        $indent = $config['controller_indent'] ?? false;
+        $folder = '';
+        if (is_string($indent)) {
+            $folder = trim($indent);
+        }
+        if ($folder === '' && $indent && is_string($config['controller_indent_directory'] ?? null)) {
+            $folder = trim($config['controller_indent_directory']);
+        }
+        $folder = trim(str_replace('\\', '/', $folder), '/');
+        return $folder === '' ? '' : '/'.$folder;
     }
 }

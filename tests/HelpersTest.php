@@ -48,6 +48,9 @@ final class HelpersTest extends TestCase
         self::assertFalse($s['dev_login'], 'dev login only in dev');
         self::assertSame('https://app.example', $s['address']);
         self::assertSame('auth0_identities', $s['identities_table']);
+        self::assertSame('https://app.example/portal', Settings::fromConfig(['address' => 'https://app.example', 'controller_indent' => '/portal/'])['address']);
+        self::assertSame('https://app.example/a/b', Settings::fromConfig(['address' => 'https://app.example', 'controller_indent' => true, 'controller_indent_directory' => 'a/b'])['address']);
+        self::assertSame('https://app.example', Settings::fromConfig(['address' => 'https://app.example', 'controller_indent' => false, 'controller_indent_directory' => 'x'])['address']);
         self::assertTrue(Settings::fromConfig(['env' => 'dev', 'auth0' => ['dev_login' => true]])['dev_login']);
         self::assertFalse(Settings::fromConfig([])['configured']);
         self::assertSame('/', Settings::fromConfig(['auth0' => ['after_sign_in' => 'https://evil.test']])['after_sign_in']);

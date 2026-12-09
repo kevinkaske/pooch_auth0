@@ -55,6 +55,21 @@ final class SignedInTest extends TestCase
         self::assertSame('/library/x?y=1', $_SESSION['auth0_return_to']);
     }
 
+    public function testReturnPathLeavesOutTheAppsFolder(): void
+    {
+        global $config;
+        $saved = $config;
+        $config = ['controller_indent' => 'portal'];
+        $_SERVER['REQUEST_URI'] = '/portal/library/x?y=1';
+        try {
+            $this->controller->requireSignIn();
+        } catch (RuntimeException) {
+        } finally {
+            $config = $saved;
+        }
+        self::assertSame('/library/x?y=1', $_SESSION['auth0_return_to']);
+    }
+
     public function testExplicitReturnPathWins(): void
     {
         $_SERVER['REQUEST_URI'] = '/auth/link';

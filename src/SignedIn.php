@@ -42,7 +42,7 @@ trait SignedIn
 		if ($userId !== null) {
 			return $userId;
 		}
-		ReturnPath::remember($returnPath ?? (isset($_SERVER['REQUEST_URI']) ? (string) $_SERVER['REQUEST_URI'] : null));
+		ReturnPath::remember($returnPath ?? currentPath()); // currentPath(): without the app's folder, as redirect() expects
 		$this->redirect($this->auth0Settings()['login_path']);
 		return 0; // not reached: redirect() exits
 	}
