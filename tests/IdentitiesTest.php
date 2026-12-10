@@ -298,4 +298,31 @@ final class IdentitiesTest extends TestCase
         self::assertFalse($c->emailBelongsToAnotherUser(['sub' => 'auth0|x', 'email' => 'new@example.test', 'email_verified' => true], $issuer, $sam));
         self::assertFalse($c->emailBelongsToAnotherUser(['sub' => 'auth0|x', 'email' => 'pat@example.test', 'email_verified' => true], 'https://other.example/', $sam));
     }
+
+    public function testStartLinkTokens(): void
+    {
+        $_SESSION = ['pooch_csrf_token' => str_repeat('a', 64)];
+        $token = \PoochAuth0\StartLinks::tokenFor(str_repeat('a', 64));
+        self::assertNotSame(str_repeat('a', 64), $token, 'the CSRF token itself stays out of URLs');
+        self::assertTrue(\PoochAuth0\StartLinks::isValid($token));
+        self::assertFalse(\PoochAuth0\StartLinks::isValid(\PoochAuth0\StartLinks::tokenFor(str_repeat('b', 64))));
+        self::assertFalse(\PoochAuth0\StartLinks::isValid(null));
+        self::assertFalse(\PoochAuth0\StartLinks::isValid(['x']));
+        $_SESSION = [];
+        self::assertFalse(\PoochAuth0\StartLinks::isValid(\PoochAuth0\StartLinks::tokenFor('')));
+    }
+
+    public function testConfirmLinkWithoutAValidTokenStartsNothing(): void
+    {
+        $issuer = 'https://tenant.example/';
+        $pat = $this->identities->signIn(['sub' => 'google-oauth2|1', 'email' => 'pat@example.test', 'email_verified' => true], $issuer, $this->create());
+        $_SESSION = ['pooch_csrf_token' => str_repeat('a', 64), 'auth0_connect' => ['claims' => ['sub' => 'auth0|new', 'email' => 'pat@example.test', 'email_verified' => true], 'issuer' => $issuer, 'users' => [$pat], 'separate' => false, 'expires' => time() + 900]];
+        $_SERVER['REQUEST_METHOD'] = 'GET';
+        $_GET = ['connection' => 'google-oauth2', 'token' => 'forged'];
+        $c = $this->controller(true);
+        $this->step(fn () => $c->confirm());
+        self::assertSame('/auth/connect', $c->redirectedTo);
+        self::assertArrayNotHasKey('auth0_pending', $_SESSION);
+        $_GET = [];
+    }
 }

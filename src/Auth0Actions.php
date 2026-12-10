@@ -69,13 +69,16 @@ trait Auth0Actions
 		$this->auth0Begin('signin', $connection, ($_GET['signup'] ?? '') === '1');
 	}
 
-	/** POST /auth/link (connection=...): prove control of another sign-in method and add it to this user. */
+	/**
+	 * GET /auth/link?connection=...&token=... (StartLinks::link()), or a POST form: prove control
+	 * of another sign-in method and add it to this user.
+	 */
 	public function link()
 	{
 		$settings = $this->auth0Settings();
-		$this->auth0RequirePost();
 		$this->requireSignIn($settings['account_path']);
-		$connection = (string) ($_POST['connection'] ?? '');
+		$this->auth0RequireStartRequest($settings['account_path']);
+		$connection = $this->auth0RequestedConnection();
 		if (!in_array($connection, $settings['connections'], true)) {
 			$this->redirect($settings['account_path']);
 		}
@@ -167,13 +170,16 @@ trait Auth0Actions
 		]);
 	}
 
-	/** POST /auth/confirm (connection=...): sign in with the existing account's method to connect the new sign-in to it. */
+	/**
+	 * GET /auth/confirm?connection=...&token=... (StartLinks::confirm()), or a POST form: sign in
+	 * with the existing account's method to connect the new sign-in to it.
+	 */
 	public function confirm()
 	{
 		$settings = $this->auth0Settings();
-		$this->auth0RequirePost();
 		$this->auth0ConnectOffer();
-		$connection = (string) ($_POST['connection'] ?? '');
+		$this->auth0RequireStartRequest($settings['connect_path']);
+		$connection = $this->auth0RequestedConnection();
 		if (!in_array($connection, $settings['connections'], true)) {
 			$this->redirect($settings['connect_path']);
 		}
@@ -351,6 +357,25 @@ trait Auth0Actions
 	}
 
 	/** POST with a valid Pooch CSRF token (csrfField() in the form), or back to sign-in with a message. */
+	/** link/confirm: a POST with the CSRF token, or a GET with a StartLinks token. */
+	private function auth0RequireStartRequest(string $failurePath): void
+	{
+		if (strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST') {
+			$this->auth0RequirePost();
+			return;
+		}
+		if (!StartLinks::isValid($_GET['token'] ?? null)) {
+			flash('error', 'That link has expired. Please try again.');
+			$this->redirect($failurePath);
+		}
+	}
+
+	private function auth0RequestedConnection(): string
+	{
+		$connection = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST' ? ($_POST['connection'] ?? '') : ($_GET['connection'] ?? '');
+		return is_string($connection) ? $connection : '';
+	}
+
 	private function auth0RequirePost(): void
 	{
 		if (strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) !== 'POST') {

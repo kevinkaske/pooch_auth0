@@ -81,7 +81,8 @@ Create `controllers/auth_controller.php` (a copy is in `setup/`):
 class AuthController extends ApplicationController{
 	use PoochAuth0\Auth0Actions;
 
-	public $post_only_actions = array('link', 'confirm', 'separate', 'logout', 'dev');
+	// link and confirm are links (StartLinks), not forms: see "Adding a sign-in method".
+	public $post_only_actions = array('separate', 'logout', 'dev');
 
 	// The first time an identity signs in: create a user and return its id.
 	protected function auth0CreateUser(array $claims): int {
@@ -105,9 +106,9 @@ The controller gets these actions:
 | `GET /auth/login[?return=/path]` | Renders your `views/auth/login.php` with `$view_data['connections']`, `['configured']` and `['dev_login']`. Remembers `return` (same-site paths only). |
 | `GET /auth/start?connection=…[&signup=1]` | Sends the visitor to Auth0. |
 | `GET /auth/callback` | Verifies the result, signs in or links, and redirects. |
-| `POST /auth/link` (`connection`) | Adds another sign-in method to the signed-in user. |
+| `GET /auth/link?connection=…&token=…` | Adds another sign-in method to the signed-in user. Build the URL with `StartLinks::link()`. |
 | `GET /auth/connect` | Renders your `views/auth/connect.php` when a new sign-in matches an existing account (see below). |
-| `POST /auth/confirm` (`connection`) | Signs in fresh with the existing account's method, then connects the new sign-in to it. |
+| `GET /auth/confirm?connection=…&token=…` | Build the URL with `StartLinks::confirm()`. Signs in fresh with the existing account's method, then connects the new sign-in to it. |
 | `POST /auth/separate` | Declines and creates a separate account for the new sign-in. |
 | `POST /auth/logout` | Ends the session here and at Auth0. |
 | `POST /auth/dev` (`subject`) | Development-only test login (404 otherwise). |
@@ -182,7 +183,7 @@ $identities = PoochAuth0\Identities::fromSettings($this->db, $settings)->forUser
 $linkable = PoochAuth0\Connections::linkable($settings['connections'], $identities);
 ```
 
-Each identity row has `provider` (`google`, `email`, `apple`, …; `Connections::providerLabel()` names it), `email`, `email_verified`, `issuer` and `subject`. Link with a form that posts `connection` to `/auth/link`.
+Each identity row has `provider` (`google`, `email`, `apple`, …; `Connections::providerLabel()` names it), `email`, `email_verified`, `issuer` and `subject`. Link with a link to `StartLinks::link($connection)`, not a form. Browsers apply CSP `form-action` to every redirect after a form is submitted, and Auth0 passes the visitor on to the provider (`accounts.google.com`, …), so a form would be silently stopped. The URL carries a token derived from the session's CSRF token, so another site can't start the flow. (A POST form with `csrfField()` still works if your CSP allows the providers in `form-action`; leave `link` and `confirm` out of `$post_only_actions` either way.)
 
 The session must be started before Pooch routes the request (Pooch starts one itself when `csrf_protection` is on). Serve the app over HTTPS in production.
 
@@ -195,7 +196,7 @@ Auth0 treats Google and email-and-password as separate sign-ins even when the em
 - `$view_data['connections']`: the existing account's sign-in methods, as connection names
 - `$view_data['allow_separate']`: whether to offer a separate account (false with `one_account_per_email`)
 
-Each connection is a form that posts `connection` to `/auth/confirm`. That sends them to Auth0 to sign in **fresh** with the existing method (`prompt=login`, checked `auth_time`). Only if that sign-in belongs to the matched account is the new sign-in connected to it; anything else connects nothing. A form posting to `/auth/separate` creates a separate account instead. The offer lasts 15 minutes.
+Each connection is a link to `StartLinks::confirm($connection)` (a link, not a form, for the same reason as `/auth/link`). That sends them to Auth0 to sign in **fresh** with the existing method (`prompt=login`, checked `auth_time`). Only if that sign-in belongs to the matched account is the new sign-in connected to it; anything else connects nothing. A form posting to `/auth/separate` creates a separate account instead. The offer lasts 15 minutes.
 
 The email match only decides what to offer. It never signs anyone in or links anything by itself, because an email address on a sign-in isn't proof of who controls the account.
 
