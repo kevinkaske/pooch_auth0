@@ -8,7 +8,9 @@
 		<button type="submit"><?php echo h(Connections::connectionLabel($connection)); ?></button>
 	</form>
 <?php } ?>
-<form method="post" action="<?php echo h(basePath()); ?>/auth/separate">
-	<?php echo csrfField(); ?>
-	<button type="submit">Create a separate account instead</button>
-</form>
+<?php if ($view_data['allow_separate']) { ?>
+	<form method="post" action="<?php echo h(basePath()); ?>/auth/separate">
+		<?php echo csrfField(); ?>
+		<button type="submit">Create a separate account instead</button>
+	</form>
+<?php } ?>

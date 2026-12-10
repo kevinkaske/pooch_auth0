@@ -40,6 +40,11 @@ final class Settings
         // offer to connect it to that account (the person must sign in with the existing method
         // to prove it's theirs) instead of creating a second account.
         'offer_connect' => true,
+        // Never let two accounts share a verified email: a new sign-in whose email belongs to an
+        // account must connect to it (no separate account), new sign-ins with an unverified email
+        // are refused until it's verified, and a sign-in method whose email belongs to another
+        // account can't be added. Turns offer_connect on.
+        'one_account_per_email' => false,
         // The page that makes that offer: the connect action (views/auth/connect.php).
         'connect_path' => '/auth/connect',
         // Where Auth0's signing keys are cached between requests.
@@ -62,7 +67,8 @@ final class Settings
                 throw new InvalidArgumentException("auth0 {$name} must be a plain table or column name.");
             }
         }
-        $settings['offer_connect'] = (bool) $settings['offer_connect'];
+        $settings['one_account_per_email'] = (bool) $settings['one_account_per_email'];
+        $settings['offer_connect'] = (bool) $settings['offer_connect'] || $settings['one_account_per_email'];
         foreach (['callback_path', 'login_path', 'after_sign_in', 'after_sign_out', 'account_path', 'connect_path'] as $name) {
             $settings[$name] = ReturnPath::safe((string) $settings[$name], '/');
         }

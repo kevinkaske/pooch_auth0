@@ -65,6 +65,7 @@ All settings, with their defaults:
 | `account_path` | `/account` | Where linking a sign-in method starts and ends. |
 | `offer_connect` | `true` | Offer to connect a new sign-in to an existing account with the same verified email (see [Connecting by email](#connecting-by-email)). |
 | `connect_path` | `/auth/connect` | The page that makes that offer. |
+| `one_account_per_email` | `false` | Never let two accounts share a verified email (see [One account per email](#one-account-per-email)). Turns on `offer_connect`. |
 | `cache_dir` | system temp folder | Where Auth0's signing keys are cached. |
 
 ### 3. Table
@@ -192,10 +193,21 @@ Auth0 treats Google and email-and-password as separate sign-ins even when the em
 - `$view_data['email']`: the matching address
 - `$view_data['provider']`: the new sign-in's provider (`email`, `google`, …)
 - `$view_data['connections']`: the existing account's sign-in methods, as connection names
+- `$view_data['allow_separate']`: whether to offer a separate account (false with `one_account_per_email`)
 
 Each connection is a form that posts `connection` to `/auth/confirm`. That sends them to Auth0 to sign in **fresh** with the existing method (`prompt=login`, checked `auth_time`). Only if that sign-in belongs to the matched account is the new sign-in connected to it; anything else connects nothing. A form posting to `/auth/separate` creates a separate account instead. The offer lasts 15 minutes.
 
 The email match only decides what to offer. It never signs anyone in or links anything by itself, because an email address on a sign-in isn't proof of who controls the account.
+
+### One account per email
+
+With `one_account_per_email` on:
+
+- A new sign-in whose verified email belongs to an existing account must connect to it. `/auth/separate` is refused, so hide that form when `$view_data['allow_separate']` is false.
+- A new sign-in with an **unverified** email is refused with a message to verify it first. Otherwise the same address could later be verified on a second account. Turn on email verification in Auth0.
+- On the account page, adding a sign-in method whose verified email belongs to another account is refused.
+
+Emails are compared within one Auth0 domain, without regard to case. Sign-ins without an email (rare) still open an account. Someone who can no longer use their original sign-in method has to contact you, so tell them how on the connect page.
 
 ## Tests
 

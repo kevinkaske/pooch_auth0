@@ -115,10 +115,10 @@ final class IdentitiesTest extends TestCase
     }
 
     /** A controller using the actions, with sign-in, redirects and POST checks recorded instead of performed. */
-    private function controller(): object
+    private function controller(bool $strict = false): object
     {
         $db = $this->db;
-        return new class($db) {
+        $c = new class($db) {
             use Auth0Actions;
             public array $config = ['address' => 'https://app.example', 'auth0' => ['identities_table' => 'members_identities', 'user_column' => 'member_id', 'session_key' => 'member_id']];
             public mixed $values = [];
@@ -130,7 +130,11 @@ final class IdentitiesTest extends TestCase
             private function auth0CompleteSignIn(int $userId, array $claims): void { $this->signedInAs = $userId; throw new RuntimeException('signed in'); }
             private function auth0RequirePost(): void {}
             public function finishConfirm(array $claims, string $issuer): void { $this->auth0FinishConfirm(Identities::fromSettings($this->db, $this->auth0Settings()), $claims, $issuer); }
+            public function signInOrOffer(array $claims, string $issuer): void { $this->auth0SignInOrOffer(Identities::fromSettings($this->db, $this->auth0Settings()), $claims, $issuer); }
+            public function emailBelongsToAnotherUser(array $claims, string $issuer, int $userId): bool { return $this->auth0EmailBelongsToAnotherUser(Identities::fromSettings($this->db, $this->auth0Settings()), $claims, $issuer, $userId); }
         };
+        $c->config['auth0']['one_account_per_email'] = $strict;
+        return $c;
     }
 
     private function step(callable $step): void
@@ -223,5 +227,75 @@ final class IdentitiesTest extends TestCase
         self::assertNotSame($pat, $c->signedInAs);
         self::assertSame($c->signedInAs, $this->identities->userFor(['sub' => 'auth0|new'], $issuer));
         self::assertArrayNotHasKey('auth0_connect', $_SESSION);
+    }
+
+    public function testDefaultModeOffersAndAllowsASeparateAccount(): void
+    {
+        $_SESSION = [];
+        $issuer = 'https://tenant.example/';
+        $pat = $this->identities->signIn(['sub' => 'google-oauth2|1', 'email' => 'pat@example.test', 'email_verified' => true], $issuer, $this->create());
+
+        $c = $this->controller();
+        $this->step(fn () => $c->signInOrOffer(['sub' => 'auth0|new', 'email' => 'pat@example.test', 'email_verified' => true], $issuer));
+        self::assertSame('/auth/connect', $c->redirectedTo);
+        self::assertSame([$pat], $_SESSION['auth0_connect']['users']);
+        self::assertTrue($_SESSION['auth0_connect']['separate']);
+
+        // Unverified: no offer, a new account as before.
+        $_SESSION = [];
+        $c = $this->controller();
+        $this->step(fn () => $c->signInOrOffer(['sub' => 'auth0|unverified', 'email' => 'pat@example.test', 'email_verified' => false], $issuer));
+        self::assertNotNull($c->signedInAs);
+        self::assertNotSame($pat, $c->signedInAs);
+    }
+
+    public function testStrictModeNeverCreatesASecondAccountForAnEmail(): void
+    {
+        $_SESSION = [];
+        $issuer = 'https://tenant.example/';
+        $pat = $this->identities->signIn(['sub' => 'google-oauth2|1', 'email' => 'pat@example.test', 'email_verified' => true], $issuer, $this->create());
+        $created = $this->created;
+
+        // A matching verified email must connect: no separate account.
+        $c = $this->controller(true);
+        $this->step(fn () => $c->signInOrOffer(['sub' => 'auth0|new', 'email' => 'PAT@example.test', 'email_verified' => true], $issuer));
+        self::assertSame('/auth/connect', $c->redirectedTo);
+        self::assertFalse($_SESSION['auth0_connect']['separate']);
+        $c = $this->controller(true);
+        $c->connect();
+        self::assertFalse($c->values['allow_separate']);
+        $this->step(fn () => $c->separate());
+        self::assertNull($c->signedInAs);
+        self::assertSame('/auth/connect', $c->redirectedTo);
+        self::assertNull($this->identities->userFor(['sub' => 'auth0|new'], $issuer));
+
+        // An unverified email can't open an account at all.
+        $_SESSION = [];
+        $c = $this->controller(true);
+        $this->step(fn () => $c->signInOrOffer(['sub' => 'auth0|unverified', 'email' => 'someone@example.test', 'email_verified' => false], $issuer));
+        self::assertNull($c->signedInAs);
+        self::assertSame('/login', $c->redirectedTo);
+        self::assertNull($this->identities->userFor(['sub' => 'auth0|unverified'], $issuer));
+        self::assertSame($created, $this->created);
+
+        // A new, unused verified email still opens an account; a known sign-in still signs in.
+        $c = $this->controller(true);
+        $this->step(fn () => $c->signInOrOffer(['sub' => 'auth0|sam', 'email' => 'sam@example.test', 'email_verified' => true], $issuer));
+        self::assertNotNull($c->signedInAs);
+        $c = $this->controller(true);
+        $this->step(fn () => $c->signInOrOffer(['sub' => 'google-oauth2|1', 'email' => 'pat@example.test', 'email_verified' => true], $issuer));
+        self::assertSame($pat, $c->signedInAs);
+    }
+
+    public function testStrictModeRefusesLinkingAnotherAccountsEmail(): void
+    {
+        $issuer = 'https://tenant.example/';
+        $pat = $this->identities->signIn(['sub' => 'google-oauth2|1', 'email' => 'pat@example.test', 'email_verified' => true], $issuer, $this->create());
+        $sam = $this->identities->signIn(['sub' => 'google-oauth2|2', 'email' => 'sam@example.test', 'email_verified' => true], $issuer, $this->create());
+        $c = $this->controller(true);
+        self::assertTrue($c->emailBelongsToAnotherUser(['sub' => 'auth0|x', 'email' => 'pat@example.test', 'email_verified' => true], $issuer, $sam));
+        self::assertFalse($c->emailBelongsToAnotherUser(['sub' => 'auth0|x', 'email' => 'pat@example.test', 'email_verified' => true], $issuer, $pat), 'their own email');
+        self::assertFalse($c->emailBelongsToAnotherUser(['sub' => 'auth0|x', 'email' => 'new@example.test', 'email_verified' => true], $issuer, $sam));
+        self::assertFalse($c->emailBelongsToAnotherUser(['sub' => 'auth0|x', 'email' => 'pat@example.test', 'email_verified' => true], 'https://other.example/', $sam));
     }
 }

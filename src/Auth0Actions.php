@@ -119,6 +119,10 @@ trait Auth0Actions
 				flash('error', 'Sign in to your account before adding another sign-in method.');
 				$this->redirect($settings['login_path']);
 			}
+			if ($settings['one_account_per_email'] && $this->auth0EmailBelongsToAnotherUser($identities, $claims, $client->issuer(), $userId)) {
+				flash('error', 'That sign-in uses an email address that belongs to a different account. Contact support to combine accounts.');
+				$this->redirect($settings['account_path']);
+			}
 			try {
 				$identities->link($userId, $claims, $client->issuer());
 				flash('notice', 'Sign-in method added.');
@@ -134,17 +138,7 @@ trait Auth0Actions
 
 		// A sign-in we haven't seen before whose verified email matches an existing account:
 		// offer to connect it instead of quietly creating a second account.
-		if ($settings['offer_connect'] && $identities->userFor($claims, $client->issuer()) === null) {
-			$candidates = ($claims['email_verified'] ?? false) === true && is_string($claims['email'] ?? null)
-				? $identities->usersWithVerifiedEmail($claims['email'], $client->issuer())
-				: [];
-			if ($candidates !== []) {
-				$_SESSION['auth0_connect'] = ['claims' => $claims, 'issuer' => $client->issuer(), 'users' => $candidates, 'expires' => time() + 900];
-				$this->redirect($settings['connect_path']);
-			}
-		}
-
-		$this->auth0CompleteSignIn($identities->signIn($claims, $client->issuer(), fn (array $c): int => $this->auth0CreateUser($c)), $claims);
+		$this->auth0SignInOrOffer($identities, $claims, $client->issuer());
 	}
 
 	/**
@@ -168,6 +162,7 @@ trait Auth0Actions
 		$this->values = array_merge((array) $this->values, [
 			'email' => (string) ($offer['claims']['email'] ?? ''),
 			'provider' => Connections::provider((string) $offer['claims']['sub']),
+			'allow_separate' => (bool) ($offer['separate'] ?? true),
 			'connections' => array_values(array_filter($settings['connections'], fn (string $c): bool => in_array(Connections::connectionProvider($c), $providers, true))),
 		]);
 	}
@@ -191,6 +186,10 @@ trait Auth0Actions
 		$settings = $this->auth0Settings();
 		$this->auth0RequirePost();
 		$offer = $this->auth0ConnectOffer();
+		if (!($offer['separate'] ?? true)) {
+			flash('error', 'An account with this email already exists. Sign in the way you did before to connect to it.');
+			$this->redirect($settings['connect_path']);
+		}
 		unset($_SESSION['auth0_connect']);
 		$userId = Identities::fromSettings($this->db, $settings)->signIn($offer['claims'], (string) $offer['issuer'], fn (array $c): int => $this->auth0CreateUser($c));
 		$this->auth0CompleteSignIn($userId, $offer['claims']);
@@ -245,6 +244,43 @@ trait Auth0Actions
 			return 'Please verify your email address using the link we sent, then sign in again.';
 		}
 		return 'Sign-in was canceled or could not be completed.';
+	}
+
+	/**
+	 * A verified sign-in (not linking or confirming): sign in, or for a sign-in the app has never
+	 * seen whose email matches an existing account, offer to connect instead (connect_path).
+	 * With one_account_per_email, an unverified email can't open a new account.
+	 */
+	private function auth0SignInOrOffer(Identities $identities, array $claims, string $issuer): void
+	{
+		$settings = $this->auth0Settings();
+		if ($settings['offer_connect'] && $identities->userFor($claims, $issuer) === null) {
+			$email = is_string($claims['email'] ?? null) ? trim($claims['email']) : '';
+			$verified = ($claims['email_verified'] ?? false) === true;
+			// Strict mode: an unverified address can't open a new account, or the same address
+			// could later turn up verified on a second one.
+			if ($settings['one_account_per_email'] && $email !== '' && !$verified) {
+				flash('error', 'Please verify your email address using the link we sent, then sign in again.');
+				$this->redirect($settings['login_path']);
+			}
+			$candidates = $verified && $email !== '' ? $identities->usersWithVerifiedEmail($email, $issuer) : [];
+			if ($candidates !== []) {
+				$_SESSION['auth0_connect'] = ['claims' => $claims, 'issuer' => $issuer, 'users' => $candidates,
+					'separate' => !$settings['one_account_per_email'], 'expires' => time() + 900];
+				$this->redirect($settings['connect_path']);
+			}
+		}
+
+		$this->auth0CompleteSignIn($identities->signIn($claims, $issuer, fn (array $c): int => $this->auth0CreateUser($c)), $claims);
+	}
+
+	/** True when $claims carry a verified email that already belongs to a user other than $userId. */
+	private function auth0EmailBelongsToAnotherUser(Identities $identities, array $claims, string $issuer, int $userId): bool
+	{
+		if (($claims['email_verified'] ?? false) !== true || !is_string($claims['email'] ?? null)) {
+			return false;
+		}
+		return array_values(array_diff($identities->usersWithVerifiedEmail($claims['email'], $issuer), [$userId])) !== [];
 	}
 
 	/** The pending connect offer from the session, or back to sign-in when there is none (or it expired). */
