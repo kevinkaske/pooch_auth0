@@ -41,8 +41,8 @@ final class Identities
     {
         $subject = self::subject($claims);
         return $this->transaction(function () use ($claims, $issuer, $subject, $createUser): int {
-            $identity = $this->db->rawQueryOne("SELECT id, `{$this->userColumn}` AS user_id FROM `{$this->table}` WHERE issuer = ? AND subject = ? FOR UPDATE", [$issuer, $subject]);
-            if (is_array($identity) && $identity !== []) {
+            $identity = $this->find($issuer, $subject, true);
+            if ($identity !== null) {
                 $this->db->rawQuery("UPDATE `{$this->table}` SET email = ?, email_verified = ?, last_used_at = ? WHERE id = ?",
                     [self::email($claims), self::emailVerified($claims), self::now(), (int) $identity['id']]);
                 return (int) $identity['user_id'];
@@ -64,8 +64,8 @@ final class Identities
     {
         $subject = self::subject($claims);
         $this->transaction(function () use ($userId, $claims, $issuer, $subject): void {
-            $existing = $this->db->rawQueryOne("SELECT `{$this->userColumn}` AS user_id FROM `{$this->table}` WHERE issuer = ? AND subject = ? FOR UPDATE", [$issuer, $subject]);
-            if (is_array($existing) && $existing !== []) {
+            $existing = $this->find($issuer, $subject, true);
+            if ($existing !== null) {
                 if ((int) $existing['user_id'] === $userId) {
                     return;
                 }
@@ -78,8 +78,8 @@ final class Identities
     /** The user an identity belongs to, or null if it has never signed in. */
     public function userFor(array $claims, string $issuer): ?int
     {
-        $row = $this->db->rawQueryOne("SELECT `{$this->userColumn}` AS user_id FROM `{$this->table}` WHERE issuer = ? AND subject = ?", [$issuer, self::subject($claims)]);
-        return is_array($row) && $row !== [] ? (int) $row['user_id'] : null;
+        $row = $this->find($issuer, self::subject($claims));
+        return $row !== null ? (int) $row['user_id'] : null;
     }
 
     /**
@@ -103,6 +103,19 @@ final class Identities
     {
         $rows = $this->db->rawQuery("SELECT * FROM `{$this->table}` WHERE `{$this->userColumn}` = ? ORDER BY created_at, id", [$userId]);
         return is_array($rows) ? $rows : [];
+    }
+
+    /**
+     * The identity's row (id, user_id, issuer, subject), or null. Compared again here because the
+     * database may match more loosely: tables made before the binary collation ignore case and
+     * accents, and MySQL ignores trailing spaces even with it.
+     *
+     * @return array<string,mixed>|null
+     */
+    private function find(string $issuer, string $subject, bool $lock = false): ?array
+    {
+        $row = $this->db->rawQueryOne("SELECT id, `{$this->userColumn}` AS user_id, issuer, subject FROM `{$this->table}` WHERE issuer = ? AND subject = ?".($lock ? ' FOR UPDATE' : ''), [$issuer, $subject]);
+        return is_array($row) && $row !== [] && $row['issuer'] === $issuer && $row['subject'] === $subject ? $row : null;
     }
 
     private function attach(int $userId, array $claims, string $issuer): void

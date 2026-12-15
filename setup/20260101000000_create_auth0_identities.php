@@ -13,14 +13,14 @@ final class CreateAuth0Identities extends AbstractMigration
         $this->execute("CREATE TABLE auth0_identities (
             id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
             user_id BIGINT UNSIGNED NOT NULL,
-            issuer VARCHAR(255) NOT NULL,
-            subject VARCHAR(255) NOT NULL,
+            issuer VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT 'Matched exactly, so a binary collation.',
+            subject VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
             provider VARCHAR(64) NOT NULL,
             email VARCHAR(320) NULL COMMENT 'Contact only. Never used to find or link accounts.',
             email_verified TINYINT(1) NOT NULL DEFAULT 0,
             created_at DATETIME(6) NOT NULL,
             last_used_at DATETIME(6) NULL,
-            UNIQUE KEY auth0_identities_issuer_subject (issuer(191), subject(191)),
+            UNIQUE KEY auth0_identities_issuer_subject (issuer, subject),
             KEY auth0_identities_user (user_id),
             CONSTRAINT auth0_identities_user_fk FOREIGN KEY (user_id) REFERENCES users (id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");

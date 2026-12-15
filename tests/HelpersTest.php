@@ -53,6 +53,11 @@ final class HelpersTest extends TestCase
         self::assertSame('https://app.example', Settings::fromConfig(['address' => 'https://app.example', 'controller_indent' => false, 'controller_indent_directory' => 'x'])['address']);
         self::assertTrue(Settings::fromConfig(['env' => 'dev', 'auth0' => ['dev_login' => true]])['dev_login']);
         self::assertFalse(Settings::fromConfig([])['configured']);
+        // getenv() gives false for a variable that isn't set.
+        $missing = Settings::fromConfig(['auth0' => ['domain' => 'd', 'client_id' => false, 'client_secret' => false]]);
+        self::assertFalse($missing['configured']);
+        self::assertSame('', $missing['client_id']);
+        self::assertSame('', $missing['client_secret']);
         self::assertSame('/', Settings::fromConfig(['auth0' => ['after_sign_in' => 'https://evil.test']])['after_sign_in']);
 
         $this->expectException(InvalidArgumentException::class);

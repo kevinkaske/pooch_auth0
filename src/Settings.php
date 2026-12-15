@@ -47,7 +47,7 @@ final class Settings
         'one_account_per_email' => false,
         // The page that makes that offer: the connect action (views/auth/connect.php).
         'connect_path' => '/auth/connect',
-        // Where Auth0's signing keys are cached between requests.
+        // Where Auth0's signing keys are cached between requests (default: the system temp folder).
         'cache_dir' => null,
     ];
 
@@ -55,7 +55,10 @@ final class Settings
     public static function fromConfig(array $config): array
     {
         $settings = array_merge(self::DEFAULTS, is_array($config['auth0'] ?? null) ? $config['auth0'] : []);
-        $settings['domain'] = trim((string) $settings['domain']);
+        // getenv() gives false for a variable that isn't set: that's "not configured", like ''.
+        foreach (['domain', 'client_id', 'client_secret'] as $name) {
+            $settings[$name] = trim((string) $settings[$name]);
+        }
         $settings['connections'] = array_values(array_filter(array_map('trim', (array) $settings['connections']), 'strlen'));
         $settings['dev_login'] = (bool) $settings['dev_login'] && ($config['env'] ?? 'prod') === 'dev';
         $settings['configured'] = $settings['domain'] !== '' && $settings['client_id'] !== '' && $settings['client_secret'] !== '';

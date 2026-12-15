@@ -11,6 +11,7 @@ use RuntimeException;
 final class ClientTest extends TestCase
 {
     private string $cacheDir;
+    private string $cacheFile;
     private \OpenSSLAsymmetricKey $key;
     private Client $client;
 
@@ -23,7 +24,9 @@ final class ClientTest extends TestCase
         $b64 = fn (string $v): string => rtrim(strtr(base64_encode($v), '+/', '-_'), '=');
         // Seed the signing-key cache so no request goes to Auth0.
         $jwks = ['keys' => [['kty' => 'RSA', 'kid' => 'k1', 'use' => 'sig', 'alg' => 'RS256', 'n' => $b64($rsa['n']), 'e' => $b64($rsa['e'])]]];
-        file_put_contents($this->cacheDir.'/pooch-auth0-jwks-'.sha1('https://tenant.example/').'.json', json_encode($jwks));
+        $this->cacheFile = $this->cacheDir.'/pooch-auth0-jwks-'.sha1('https://tenant.example/').'.json';
+        file_put_contents($this->cacheFile, json_encode($jwks));
+        chmod($this->cacheFile, 0600);
         $this->client = new Client('tenant.example', 'client-1', 'secret', 'https://app.example/auth/callback', $this->cacheDir);
     }
 
@@ -93,6 +96,53 @@ final class ClientTest extends TestCase
         $client = new Client('tenant.invalid', 'client-1', 'secret', 'https://app.example/auth/callback', $this->cacheDir);
         $this->expectException(RuntimeException::class);
         $client->verifyIdToken($forged, 'n1');
+    }
+
+    public function testIgnoresCachedKeysSomeoneElseCouldHaveWritten(): void
+    {
+        $read = new \ReflectionMethod(Client::class, 'cachedJwks');
+        self::assertIsArray($read->invoke($this->client, $this->cacheFile));
+
+        chmod($this->cacheFile, 0666);
+        self::assertNull($read->invoke($this->client, $this->cacheFile), 'writable by others');
+        chmod($this->cacheFile, 0600);
+
+        $link = $this->cacheDir.'/link.json';
+        symlink($this->cacheFile, $link);
+        self::assertNull($read->invoke($this->client, $link), 'a symlink');
+
+        $notOurs = new Client('tenant.example', 'client-1', 'secret', 'https://app.example/auth/callback', $this->cacheDir);
+        (new \ReflectionProperty(Client::class, 'processUser'))->setValue($notOurs, (int) fileowner($this->cacheFile) + 1);
+        self::assertNull($read->invoke($notOurs, $this->cacheFile), 'owned by another account');
+
+        touch($this->cacheFile, time() - 7200);
+        self::assertNull($read->invoke($this->client, $this->cacheFile), 'old');
+        self::assertNull($read->invoke($this->client, $this->cacheDir.'/none.json'));
+    }
+
+    public function testCachingReplacesAPlantedSymlinkInsteadOfFollowingIt(): void
+    {
+        $victim = $this->cacheDir.'/victim.txt';
+        file_put_contents($victim, 'keep me');
+        unlink($this->cacheFile);
+        symlink($victim, $this->cacheFile);
+        (new \ReflectionMethod(Client::class, 'cacheJwks'))->invoke($this->client, $this->cacheFile, ['keys' => []]);
+        self::assertSame('keep me', file_get_contents($victim));
+        self::assertFalse(is_link($this->cacheFile));
+        self::assertSame(['keys' => []], (new \ReflectionMethod(Client::class, 'cachedJwks'))->invoke($this->client, $this->cacheFile));
+        self::assertCount(2, glob($this->cacheDir.'/*'), 'no temporary files left');
+    }
+
+    public function testLeavesTheAppsJwtLeewayAlone(): void
+    {
+        $saved = JWT::$leeway;
+        JWT::$leeway = 5;
+        try {
+            $this->client->verifyIdToken($this->token(['exp' => time() - 30]), 'n1'); // within our 60 seconds
+            self::assertSame(5, JWT::$leeway);
+        } finally {
+            JWT::$leeway = $saved;
+        }
     }
 
     public function testAuthorizeUrlCarriesPkceStateAndNonce(): void

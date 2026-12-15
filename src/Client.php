@@ -15,7 +15,10 @@ use Throwable;
  */
 final class Client
 {
+    private const LEEWAY = 60; // seconds of clock difference allowed
+
     private string $issuer;
+    private ?int $processUser = null;
 
     public function __construct(
         private string $domain,
@@ -105,11 +108,10 @@ final class Client
      */
     public function verifyIdToken(string $idToken, string $expectedNonce, ?int $maxAuthAge = null): array
     {
-        JWT::$leeway = 60;
         $claims = null;
         foreach ([false, true] as $refresh) {
             try {
-                $claims = (array) JWT::decode($idToken, JWK::parseKeySet($this->jwks($refresh), 'RS256'));
+                $claims = $this->decode($idToken, $this->jwks($refresh));
                 break;
             } catch (Throwable $e) {
                 // An unknown kid may mean Auth0 rotated keys: refetch once.
@@ -131,7 +133,7 @@ final class Client
         if (!is_string($claims['sub'] ?? null) || $claims['sub'] === '') {
             throw new RuntimeException('ID token has no subject.');
         }
-        if ($maxAuthAge !== null && (!isset($claims['auth_time']) || (int) $claims['auth_time'] < time() - $maxAuthAge - 60)) {
+        if ($maxAuthAge !== null && (!isset($claims['auth_time']) || (int) $claims['auth_time'] < time() - $maxAuthAge - self::LEEWAY)) {
             throw new RuntimeException('Please sign in again to confirm this account.');
         }
         return $claims;
@@ -147,21 +149,84 @@ final class Client
         return $this->issuer.'v2/logout?'.http_build_query(['client_id' => $this->clientId, 'returnTo' => $returnTo]);
     }
 
+    private function decode(string $idToken, array $jwks): array
+    {
+        $keys = JWK::parseKeySet($jwks, 'RS256');
+        // The leeway is a global of the JWT library: leave the app's own value as it was.
+        $leeway = JWT::$leeway;
+        JWT::$leeway = self::LEEWAY;
+        try {
+            return (array) JWT::decode($idToken, $keys);
+        } finally {
+            JWT::$leeway = $leeway;
+        }
+    }
+
     private function jwks(bool $refresh): array
     {
         $file = rtrim($this->cacheDir, '/').'/pooch-auth0-jwks-'.sha1($this->issuer).'.json';
-        if (!$refresh && is_file($file) && filemtime($file) > time() - 3600) {
-            $cached = json_decode((string) file_get_contents($file), true);
-            if (is_array($cached)) {
-                return $cached;
-            }
+        if (!$refresh && ($cached = $this->cachedJwks($file)) !== null) {
+            return $cached;
         }
         $jwks = $this->get($this->issuer.'.well-known/jwks.json');
         if (!isset($jwks['keys'])) {
             throw new RuntimeException('Could not load signing keys.');
         }
-        @file_put_contents($file, json_encode($jwks), LOCK_EX);
+        $this->cacheJwks($file, $jwks);
         return $jwks;
+    }
+
+    /**
+     * The keys cached in the last hour, or null. Whoever can write this file can sign tokens we
+     * accept, and the default folder is shared with every account on the server. So it must be a
+     * plain file that belongs to the user PHP runs as and that nobody else can write.
+     */
+    private function cachedJwks(string $file): ?array
+    {
+        clearstatcache(true, $file);
+        $entry = @lstat($file);
+        $handle = $entry !== false && ($entry['mode'] & 0170000) === 0100000 ? @fopen($file, 'rb') : false;
+        if ($handle === false) {
+            return null;
+        }
+        try {
+            $opened = fstat($handle);
+            $trusted = $opened !== false
+                && $opened['ino'] === $entry['ino'] && $opened['dev'] === $entry['dev'] // not swapped for a link since
+                && $opened['nlink'] === 1
+                && $opened['uid'] === $this->processUser()
+                && (PHP_OS_FAMILY === 'Windows' || ($opened['mode'] & 0022) === 0);
+            if (!$trusted || $opened['mtime'] <= time() - 3600) {
+                return null;
+            }
+            $cached = json_decode((string) stream_get_contents($handle), true);
+            return is_array($cached) ? $cached : null;
+        } finally {
+            fclose($handle);
+        }
+    }
+
+    /** Best effort: write a private temporary file and move it into place, which replaces a link instead of following it. */
+    private function cacheJwks(string $file, array $jwks): void
+    {
+        $dir = dirname($file);
+        $temp = is_dir($dir) && is_writable($dir) ? @tempnam($dir, 'pooch-auth0-') : false;
+        if ($temp === false) {
+            return;
+        }
+        if (@file_put_contents($temp, json_encode($jwks)) === false || !@rename($temp, $file)) {
+            @unlink($temp);
+        }
+    }
+
+    /** The user id PHP runs as: the owner of a file it just created (the posix extension isn't always there). */
+    private function processUser(): int
+    {
+        if ($this->processUser === null) {
+            $file = tmpfile();
+            $this->processUser = $file === false ? -1 : (int) (fstat($file)['uid'] ?? -1);
+        }
+        return $this->processUser;
     }
 
     private function post(string $url, array $form): array

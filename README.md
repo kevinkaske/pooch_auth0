@@ -7,7 +7,7 @@ Auth0 sign-in for [Pooch](https://github.com/kevinkaske/pooch) apps. Auth0 hosts
 - Accounts keyed on **issuer + subject**, never email. A matching email never signs anyone in to someone else's account.
 - Linking another sign-in method to an account requires being signed in *and* authenticating fresh to the new one; an identity that belongs to another account is refused
 - A new sign-in whose verified email matches an existing account is offered a connection instead of a second account, but only after signing in fresh with that account's existing method
-- New session id on sign-in, same-site-only return paths, CSRF-checked POST-only link and sign-out
+- New session id on sign-in, same-site-only return paths, links to add a sign-in method that carry a session token, CSRF-checked POST-only sign-out
 - A development-only test login
 
 Requires PHP 8.3+, Pooch 1.6+ and MySQL.
@@ -52,7 +52,7 @@ All settings, with their defaults:
 
 | Key | Default | |
 | --- | --- | --- |
-| `domain`, `client_id`, `client_secret` | `''` | From the Auth0 application. Sign-in is off until all three are set. |
+| `domain`, `client_id`, `client_secret` | `''` | From the Auth0 application. Sign-in is off until all three are set (a missing environment variable counts as not set). |
 | `connections` | `google-oauth2`, `Username-Password-Authentication` | Auth0 connection names offered on the sign-in page. `/auth/start` ignores any other. |
 | `dev_login` | `false` | Sign in as a local test identity without Auth0. Only works when `$config['env']` is `'dev'`. |
 | `identities_table` | `auth0_identities` | Table the library stores identities in. |
@@ -66,11 +66,11 @@ All settings, with their defaults:
 | `offer_connect` | `true` | Offer to connect a new sign-in to an existing account with the same verified email (see [Connecting by email](#connecting-by-email)). |
 | `connect_path` | `/auth/connect` | The page that makes that offer. |
 | `one_account_per_email` | `false` | Never let two accounts share a verified email (see [One account per email](#one-account-per-email)). Turns on `offer_connect`. |
-| `cache_dir` | system temp folder | Where Auth0's signing keys are cached. |
+| `cache_dir` | system temp folder | Where Auth0's signing keys are cached. The file is ignored unless it belongs to the user PHP runs as and nobody else can write it. |
 
 ### 3. Table
 
-Copy `setup/20260101000000_create_auth0_identities.php` into your migrations folder, give it a current timestamp, and run `vendor/bin/phinx migrate`. It expects a `users` table with an `id` column; edit it if yours differs.
+Copy `setup/20260101000000_create_auth0_identities.php` into your migrations folder, give it a current timestamp, and run `vendor/bin/phinx migrate`. It expects a `users` table with an `id` column; edit it if yours differs. (`setup/20261214000000_match_auth0_identities_exactly.php` is only for [upgrading](#upgrading).)
 
 ### 4. Controller
 
@@ -138,7 +138,7 @@ $config['routes'] = array(
 Create `views/auth/login.php` and `views/auth/connect.php` (starting points are in `setup/views/auth/`). Every form that posts to the auth actions needs `<?php echo csrfField(); ?>`, and links and forms start with `basePath()` so they work when the app is served from a folder. Sign-out is a form, not a link:
 
 ```php
-<form method="post" action="/logout"><?php echo csrfField(); ?><button type="submit">Sign out</button></form>
+<form method="post" action="<?php echo h(basePath()); ?>/logout"><?php echo csrfField(); ?><button type="submit">Sign out</button></form>
 ```
 
 ### 6. Use it
@@ -209,6 +209,12 @@ With `one_account_per_email` on:
 - On the account page, adding a sign-in method whose verified email belongs to another account is refused.
 
 Emails are compared within one Auth0 domain, without regard to case. Sign-ins without an email (rare) still open an account. Someone who can no longer use their original sign-in method has to contact you, so tell them how on the connect page.
+
+## Upgrading
+
+[CHANGELOG.md](CHANGELOG.md) lists what changed in each release.
+
+**From 0.5.1 or earlier:** the `auth0_identities` table ignored case and accents when matching an identity, and indexed only part of it. Copy `setup/20261214000000_match_auth0_identities_exactly.php` into your migrations folder, give it a current timestamp, change the table name if yours differs, and run `vendor/bin/phinx migrate`. It keeps every row. Until you run it, a sign-in whose subject differs from an existing one only in case or accents fails with an error; it can't open the other account.
 
 ## Tests
 

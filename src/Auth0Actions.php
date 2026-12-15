@@ -18,8 +18,8 @@ use Throwable;
  *   }
  *
  * Routes: /auth/login (show views/auth/login.php), /auth/start, /auth/callback,
- * /auth/connect (show views/auth/connect.php), and the POST-only /auth/link, /auth/confirm,
- * /auth/separate, /auth/logout and /auth/dev. Pooch routes the trait's public methods
+ * /auth/connect (show views/auth/connect.php), /auth/link and /auth/confirm (links built with
+ * StartLinks), and the POST-only /auth/separate, /auth/logout and /auth/dev. Pooch routes the trait's public methods
  * like any action; every helper here is private or protected so it can't be reached by URL.
  * Override an action by declaring it in your controller (alias the trait's version, e.g.
  * `use Auth0Actions { login as protected auth0Login; }`, to call it from yours).
@@ -329,6 +329,12 @@ trait Auth0Actions
 
 	private function auth0Begin(string $mode, string $connection, bool $signup): void
 	{
+		$settings = $this->auth0Settings();
+		if (!$settings['configured']) {
+			error_log('pooch_auth0: sign-in is not configured: set domain, client_id and client_secret in $config[\'auth0\'].');
+			flash('error', 'Sign-in is not configured yet.');
+			$this->redirect($settings['login_path']);
+		}
 		$flow = $this->auth0Client()->beginAuthorization($connection !== '' ? $connection : null, $signup, $mode === 'link' || $mode === 'confirm');
 		$_SESSION['auth0_pending'] = [
 			'state' => $flow['state'],
@@ -356,7 +362,6 @@ trait Auth0Actions
 		$this->redirect($returnTo);
 	}
 
-	/** POST with a valid Pooch CSRF token (csrfField() in the form), or back to sign-in with a message. */
 	/** link/confirm: a POST with the CSRF token, or a GET with a StartLinks token. */
 	private function auth0RequireStartRequest(string $failurePath): void
 	{
@@ -376,6 +381,7 @@ trait Auth0Actions
 		return is_string($connection) ? $connection : '';
 	}
 
+	/** POST with a valid Pooch CSRF token (csrfField() in the form), or back to sign-in with a message. */
 	private function auth0RequirePost(): void
 	{
 		if (strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) !== 'POST') {

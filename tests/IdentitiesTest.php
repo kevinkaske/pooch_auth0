@@ -70,6 +70,85 @@ final class IdentitiesTest extends TestCase
         self::assertSame('pat@example.test', $rows[0]['email']);
     }
 
+    public function testSubjectsMatchExactly(): void
+    {
+        $issuer = 'https://tenant.example/';
+        $subjects = ['auth0|Same', 'auth0|same', 'auth0|Sáme', 'auth0|'.str_repeat('x', 190).'1', 'auth0|'.str_repeat('x', 190).'2'];
+        $users = [];
+        foreach ($subjects as $subject) {
+            self::assertNull($this->identities->userFor(['sub' => $subject], $issuer), $subject);
+            $users[$subject] = $this->identities->signIn(['sub' => $subject], $issuer, $this->create());
+        }
+        self::assertCount(count($subjects), array_unique($users));
+        foreach ($users as $subject => $user) {
+            self::assertSame($user, $this->identities->signIn(['sub' => $subject], $issuer, $this->create()), $subject);
+        }
+        self::assertNull($this->identities->userFor(['sub' => 'auth0|Same'], 'https://TENANT.example/'));
+    }
+
+    public function testWithoutTheUpgradeAnInexactMatchIsRefused(): void
+    {
+        $this->useOldColumns();
+        $issuer = 'https://tenant.example/';
+        $user = $this->identities->signIn(['sub' => 'auth0|Same'], $issuer, $this->create());
+        self::assertSame($user, $this->identities->signIn(['sub' => 'auth0|Same'], $issuer, $this->create()));
+        self::assertNull($this->identities->userFor(['sub' => 'auth0|same'], $issuer));
+        foreach ([
+            fn () => $this->identities->signIn(['sub' => 'auth0|same'], $issuer, $this->create()),
+            fn () => $this->identities->link($user, ['sub' => 'auth0|same'], $issuer),
+        ] as $attempt) {
+            try {
+                $attempt();
+                self::fail('expected the old unique index to refuse it');
+            } catch (\mysqli_sql_exception $e) {
+                self::assertStringContainsString('Duplicate entry', $e->getMessage());
+            }
+        }
+        self::assertSame(1, (int) $this->db->rawQueryOne('SELECT COUNT(*) AS n FROM members')['n'], 'the failed sign-in left no user behind');
+    }
+
+    public function testUpgradeMigrationKeepsIdentitiesAndMakesThemExact(): void
+    {
+        $this->useOldColumns();
+        $issuer = 'https://tenant.example/';
+        $user = $this->identities->signIn(['sub' => 'auth0|Same'], $issuer, $this->create());
+
+        $migration = (string) file_get_contents(dirname(__DIR__).'/setup/20261214000000_match_auth0_identities_exactly.php');
+        self::assertSame(1, preg_match('/function up\(\).*?execute\("(.*?)"\)/s', $migration, $m));
+        $sql = str_replace('ALTER TABLE auth0_identities', 'ALTER TABLE members_identities', $m[1]);
+        $this->db->rawQuery($sql);
+        $this->db->rawQuery($sql); // harmless on a table that already has it
+
+        self::assertSame($user, $this->identities->userFor(['sub' => 'auth0|Same'], $issuer));
+        self::assertNotSame($user, $this->identities->signIn(['sub' => 'auth0|same'], $issuer, $this->create()));
+    }
+
+    /** The issuer and subject columns as the first release's migration made them. */
+    private function useOldColumns(): void
+    {
+        $this->db->rawQuery('ALTER TABLE members_identities
+            DROP INDEX members_identities_issuer_subject,
+            MODIFY issuer VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+            MODIFY subject VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+            ADD UNIQUE KEY auth0_identities_issuer_subject (issuer(191), subject(191))');
+    }
+
+    public function testStartWithoutConfigurationGoesToSignIn(): void
+    {
+        foreach ([[], ['domain' => 'tenant.example', 'client_id' => false, 'client_secret' => false]] as $auth0) {
+            $_SESSION = [];
+            $c = $this->controller();
+            $c->config['auth0'] = $auth0 + $c->config['auth0'];
+            $this->step(fn () => $c->start());
+            self::assertSame('/login', $c->redirectedTo);
+            self::assertArrayNotHasKey('auth0_pending', $_SESSION);
+            $c = $this->controller();
+            $c->config['auth0'] = $auth0 + $c->config['auth0'];
+            $c->login();
+            self::assertFalse($c->values['configured']);
+        }
+    }
+
     public function testLinkingRefusesAnotherUsersIdentity(): void
     {
         $issuer = 'https://tenant.example/';
