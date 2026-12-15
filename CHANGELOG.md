@@ -2,7 +2,7 @@
 
 What changed in each pooch_auth0 release.
 
-## Unreleased
+## [0.6.0] - 2026-12-14
 Existing apps need to run a migration: see [Upgrading](README.md#upgrading).
 
 ### Fixed
@@ -24,3 +24,5 @@ Existing apps need to run a migration: see [Upgrading](README.md#upgrading).
 - Verifying a token no longer changes `JWT::$leeway` for the rest of the app.
 - README: the sign-out form works in an app served from a folder, and `/auth/link` is described as a link with a token
   everywhere, not as POST-only.
+
+[0.6.0]: https://github.com/kevinkaske/pooch_auth0/compare/v0.5.1...v0.6.0
